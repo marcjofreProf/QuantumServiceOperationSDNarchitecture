@@ -6,6 +6,10 @@ module example-quantum-switching-terminal-service {
   organization "Quantum SDQN Architecture Group";
   description "Example YANG definition for quantum terminal cross-connect provisioning.";
 
+  revision "2026-12-31" {
+    description "Add rate-pattern-service.";
+  }
+
   revision "2026-08-25" {
     description "Initial example release for service operation layer.";
   }
@@ -43,6 +47,47 @@ module example-quantum-switching-terminal-service {
         }
         default ENABLED;
         description "Administrative state of the quantum channel.";
+      }
+    }
+
+    container rate-pattern-service {
+      description "Rate pattern for the optical switch of a node.";
+
+      leaf target-node {
+        type string;
+        description "Topology id of the node (e.g., quantum-node-1).";
+      }
+
+      leaf start-time-ns {
+        type uint64;
+        default 0;
+        description "UTC time in ns since 1970. 0 = start of the next pattern period.";
+      }
+
+      leaf sent-time-ns {
+        type uint64;
+        description "Time at which the terminal sent the request.";
+      }
+
+      list slot {
+        key "index";
+        ordered-by user;
+
+        leaf index {
+          type uint32;
+        }
+
+        leaf configuration {
+          type uint32;
+          mandatory true;
+          description "Configuration of the optical switch.";
+        }
+
+        leaf holding-ns {
+          type uint64;
+          mandatory true;
+          description "Holding time, without the switching time.";
+        }
       }
     }
   }
