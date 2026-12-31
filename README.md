@@ -116,6 +116,19 @@ This terminal agent operates on a dual-protocol model to align with modern telec
    python3 ./scripts/terminal-gnoi-switching-client.py <NODE_IP> disconnect
    ```
 
+*Rate patterns:* the terminal can send a complete rate pattern to the node, as a list of `configuration:holding_time_us`, and the time in seconds until its start. Without the last argument, the pattern starts at the next pattern period. The clocks of the terminal and the node must be synchronized.
+   ```bash
+   python3 ./scripts/terminal-gnoi-switching-client.py <NODE_IP> pattern 1:3990,2:2990,3:1990,4:990 1
+   python3 ./scripts/terminal-gnoi-switching-client.py <NODE_IP> pattern-status
+   python3 ./scripts/terminal-gnoi-switching-client.py <NODE_IP> pattern-stop
+   ```
+
+*Rate patterns through the controller:* the first argument is the northbound protocol (`restconf` or `gnmi`) and the second one the southbound protocol (`gnmi`, `gnoi` or `netconf`). The output shows the time spent in each part, which requires synchronized clocks. The pattern `none` stops it.
+   ```bash
+   python3 ./scripts/terminal-rate-pattern-client.py restconf gnoi 1:3990,2:2990,3:1990,4:990 1
+   python3 ./scripts/terminal-rate-pattern-client.py gnmi netconf none
+   ```
+
 2. High-Level Service Orchestration (YANG / RESTCONF via Juju):
 Utilized for intent-based provisioning by automatically translating orchestrator intents into local terminal configurations. The terminal maps these underlying network data models into standard YANG schemas and transmits them via RESTCONF to the controller.
 
