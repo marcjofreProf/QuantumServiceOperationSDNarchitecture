@@ -256,24 +256,22 @@ else
     preflight_failed=1
 fi
 
-# 4b. Southbound probe endpoints
-if [ "$SB_CONFIRM_MODE" = "off" ]; then
-    echo "    [--] SB confirmation disabled (SB_CONFIRM_MODE=off)"
-else
-    for ep in "$SB_GNMI_TARGET" "$SB_GNOI_TARGET"; do
-        h="${ep%%:*}"; p="${ep##*:}"
-        if nc -z "$h" "$p" 2>/dev/null; then
-            echo "    [OK] SB probe endpoint ${ep} reachable"
-        else
-            echo "    [--] SB probe endpoint ${ep} unreachable"
-        fi
-    done
-    if nc -z "$SB_NETCONF_HOST" "$SB_NETCONF_PORT" 2>/dev/null; then
-        echo "    [OK] SB probe endpoint ${SB_NETCONF_HOST}:${SB_NETCONF_PORT} reachable"
-    else
-        echo "    [--] SB probe endpoint ${SB_NETCONF_HOST}:${SB_NETCONF_PORT} unreachable"
-    fi
-fi
+# 4b. Southbound endpoints: mandatory for physical devices
+case "$TARGET_DEVICE" in
+    devicesim-*|testdevice-*|sim-*|*-sim)
+        echo "    [--] Simulator target: skipping physical node checks"
+        ;;
+    *)
+        for ep in "$SB_GNMI_TARGET" "$SB_GNOI_TARGET" "${SB_NETCONF_HOST}:${SB_NETCONF_PORT}"; do
+            if nc -z -w 2 "${ep%%:*}" "${ep##*:}" 2>/dev/null; then
+                echo "    [OK] SB endpoint ${ep} reachable"
+            else
+                echo "[!] ERROR: SB endpoint ${ep} unreachable (is ${TARGET_DEVICE} connected?)"
+                preflight_failed=1
+            fi
+        done
+        ;;
+esac
 
 # 5. RESTCONF gateway (informational only)
 # Probe the real data URL the benchmark uses, and treat any HTTP reply
@@ -284,8 +282,8 @@ HTTP_CODE=$(curl -s -o /dev/null -w '%{http_code}' "$RESTCONF_PROBE_URL" 2>/dev/
 if [[ "$HTTP_CODE" =~ ^[1-5][0-9][0-9]$ ]]; then
     echo "    [OK] RESTCONF gateway reachable at ${RESTCONF_PROBE_URL} (HTTP ${HTTP_CODE})"
 else
-    echo "    [--] RESTCONF gateway not reachable at ${RESTCONF_PROBE_URL} (HTTP ${HTTP_CODE})"
-    echo "         Modes 1, 2 and 6 will fail; modes 3, 4, 5 can still run."
+    echo "[!] ERROR: RESTCONF gateway not reachable at ${RESTCONF_PROBE_URL} (HTTP ${HTTP_CODE})"
+    preflight_failed=1
 fi
 
 if [ "$preflight_failed" -ne 0 ]; then
@@ -503,7 +501,12 @@ start_sb_probe() {
         rm -f "$FIFO_SB_IN" "$FIFO_SB_OUT" "$sb_err"
         SB_DAEMON_PID=""
         if [ "$SB_CONFIRM_MODE" = "strict" ]; then
-            echo "[!] strict mode but probe is dead. Aborting." >&2
+            case "$t_sb_conn" in TIMEOUT|ERR*|DEAD) fail_total=1 ;; esac
+            case "$t_sb_disc" in TIMEOUT|ERR*|DEAD) fail_total=1 ;; esac
+        fi
+        if [ "$fail_total" -ne 0 ]; then
+            echo >&2
+            echo "[!] ERROR: Mode ${mode_id}, trial ${i} failed (Conn: ${t_conn} | Stat: ${t_stat} | Disc: ${t_disc} | SB-C: ${t_sb_conn} | SB-D: ${t_sb_disc}). Aborting." >&2
             exit 1
         fi
         SB_CONFIRM_MODE="off"
@@ -513,8 +516,8 @@ start_sb_probe() {
 stop_sb_probe() {
     if [ -n "$SB_DAEMON_PID" ]; then
         echo "QUIT" >&5 2>/dev/null || true
-        exec 5>&- 2>/dev/null || true
-        exec 6<&- 2>/dev/null || true
+        exec 5>&- || true
+        exec 6<&- || true
         kill "$SB_DAEMON_PID" 2>/dev/null || true
         wait "$SB_DAEMON_PID" 2>/dev/null || true
         SB_DAEMON_PID=""
@@ -551,7 +554,9 @@ wait_sb_state() {
 check_step() {
     local step_name="$1" result="$2"
     if [ "$result" == "FAILED" ]; then
-        echo "Warning: ${step_name} failed." >&2
+        echo >&2
+        echo "[!] ERROR: ${step_name} failed. Aborting." >&2
+        exit 1
     fi
 }
 
