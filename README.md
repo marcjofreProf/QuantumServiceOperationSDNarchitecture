@@ -173,7 +173,7 @@ Each trial sends the pattern with a start time one second later. The table shows
 - **Answer:** from sending the request to the answer of the controller.
 - **T_upd:** from sending the request to reading the new pattern in the node. This includes the time of the last reading.
 
-Both are measured with the clock of the terminal. The script also shows the difference between the clocks of the node and the controller, and saves every trial in `/tmp/rate_pattern_benchmark.csv`. TCP port 9339 of the controller must be reachable.
+Both are measured with the clock of the terminal. The script also shows the difference between the clocks of the node and the controller. TCP port 9339 of the controller must be reachable.
 
 ## Installation & Bootstrapping
 Clone the repository and run the bootstrap script to create your virtual environment, install dependencies, and compile the necessary gRPC and YANG schemas:
