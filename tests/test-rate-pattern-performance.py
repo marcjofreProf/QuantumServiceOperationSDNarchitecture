@@ -116,7 +116,7 @@ def main():
             if t.get("received_time_ns"):
                 clock.append((t["received_time_ns"] - t["controller_received_time_ns"]
                               + t["replied_time_ns"] - t["controller_replied_time_ns"]) / 2e6)
-
+    print("\n")
     row = "%-20s | %-17s | %-17s | %8s | %8s | %6s"
     head = row % ("Path", "Answer (ms)", "T_upd (ms)", "Min", "Max", "Failed")
     print(head + "\n" + "-" * len(head))
