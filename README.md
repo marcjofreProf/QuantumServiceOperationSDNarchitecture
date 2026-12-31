@@ -150,6 +150,8 @@ SB_CONFIRM_MODE=strict TARGET_DEVICE="quantum-node-1" TARGET_NODE_IP="quantum-no
 SB_CONFIRM_MODE=strict TARGET_DEVICE="quantum-node-1" TARGET_NODE_IP="quantum-node-1" ONOS_GNMI_TARGET_MODE=direct ./tests/test-sdn-protocol-switching-performance.sh 10
 ```
 
+Ports of the controller used by each mode: RESTCONF (modes 1, 2 and 6) uses TCP 8181, gNMI to gNMI (mode 5) uses TCP 5150, and gNMI to NETCONF or gNOI (modes 3 and 4) uses TCP 9339.
+
 Execution Particularities & Parameters:
 TARGET_DEVICE (Environment Variable): Specifies the ONOS topology target entity name. Set to quantum-node-1 for physical node testing.
 
