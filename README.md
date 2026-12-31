@@ -157,6 +157,22 @@ TARGET_NODE_IP (Environment Variable): Defines the network IP address of the tar
 
 [ITERATIONS] (Positional Argument): Number of full lifecycle executions to perform per protocol path (e.g., 10). Higher iterations generate statistical metrics: Mean (μ), Standard Deviation (σ), Minimum, and Maximum latency.
 
+4. Update Latency of a Rate Pattern
+
+To measure the time needed to install a complete rate pattern in the node, for the six combinations of northbound (RESTCONF or gNMI) and southbound (gNOI, NETCONF or gNMI) protocols:
+```bash
+python3 ./tests/test-rate-pattern-performance.py 10
+python3 ./tests/test-rate-pattern-performance.py 10 1:4990,2:4990
+```
+
+The first argument is the number of trials per path (default 10), and the second one the pattern, as `configuration:holding_us,...` (default `1:3990,2:2990,3:1990,4:990`). The paths are measured in turns, and the first turn is discarded because it opens the connections.
+
+Each trial sends the pattern with a start time one second later. The table shows the mean, the standard deviation, the minimum and the maximum of:
+- **Answer:** from sending the request to the answer of the controller.
+- **T_upd:** from sending the request to reading the new pattern in the node. This includes the time of the last reading.
+
+Both are measured with the clock of the terminal. The script also shows the difference between the clocks of the node and the controller, and saves every trial in `/tmp/rate_pattern_benchmark.csv`. TCP port 9339 of the controller must be reachable.
+
 ## Installation & Bootstrapping
 Clone the repository and run the bootstrap script to create your virtual environment, install dependencies, and compile the necessary gRPC and YANG schemas:
 ```bash
