@@ -14,8 +14,8 @@ Two connection modes are supported, selected by the third CLI argument:
   plain  -- connect to a plaintext gNMI server directly.
 
 The third field (<sb-hint>) selects the southbound transport:
-  NETCONF / gNOI  ->  dispatched to sdn-adapter through the RESTCONF
-                      gateway proxy on ${CONTROLLER_HOST}:8181.
+  NETCONF / gNOI  ->  sent by gNMI to the gateway on
+                      ${CONTROLLER_HOST}:9339, which uses sdn-adapter.
   gNMI / empty    ->  dispatched to onos-config over the existing
                       mTLS channel (this is the original Mode 5 path).
 
@@ -26,16 +26,13 @@ Environment:
     CONTROLLER_HOST  host of the RESTCONF gateway LoadBalancer
                      (exported by the benchmark script from
                       ~/.quantum-sdn/config.env). Default: 10.0.0.2.
-    GATEWAY_URL      full URL of the gateway. Overrides the above.
+    GNMI_GATEWAY     host:port of the gNMI gateway. Overrides the above.
     GATEWAY_TIMEOUT  seconds per gateway call. Default: 15.
 """
 import sys
 import os
 import time
 import traceback
-import json
-import urllib.request
-import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROTO_DIR = os.path.abspath(os.path.join(HERE, "..", "proto"))
@@ -49,30 +46,13 @@ import gnmi_pb2_grpc as gnmi_grpc
 DEBUG_LOG = "/tmp/gnmi_debug.log"
 
 GATEWAY_HOST    = os.environ.get("CONTROLLER_HOST", "10.0.0.2")
-GATEWAY_URL     = os.environ.get("GATEWAY_URL", f"http://{GATEWAY_HOST}:8181")
+GNMI_GATEWAY    = os.environ.get("GNMI_GATEWAY", f"{GATEWAY_HOST}:9339")
 GATEWAY_TIMEOUT = float(os.environ.get("GATEWAY_TIMEOUT", "15"))
-
-# Southbound ports on the BeagleBone.
-NETCONF_PORT = 8300
-GNOI_PORT    = 50051
 
 
 def log(msg):
     with open(DEBUG_LOG, "a") as f:
         f.write(msg + "\n")
-
-
-def _gateway_post(path, body, timeout=GATEWAY_TIMEOUT):
-    """POST JSON to the gateway. Returns parsed JSON or raises."""
-    url = f"{GATEWAY_URL}{path}"
-    data = json.dumps(body).encode()
-    req = urllib.request.Request(
-        url, data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode())
 
 
 def main():
@@ -88,7 +68,7 @@ def main():
     host, port = target.split(":") if ":" in target else (target, "5150")
 
     log(f"daemon starting target={target} device={device} "
-        f"tls_mode={tls_mode} device_ip={device_ip} gateway={GATEWAY_URL}")
+        f"tls_mode={tls_mode} device_ip={device_ip} gateway={GNMI_GATEWAY}")
 
     if tls_mode == "mtls":
         try:
@@ -137,22 +117,17 @@ def main():
     # Southbound dispatch
     # ------------------------------------------------------------------
 
-    def _dispatch_netconf(state):
-        """state=True -> enable, state=False -> disable."""
-        _gateway_post("/adapter/netconf/switch", {
-            "host":     device_ip,
-            "port":     NETCONF_PORT,
-            "user":     "sdn",
-            "password": "quantum",
-            "state":    state,
-        })
-
-    def _dispatch_gnoi(state):
-        _gateway_post("/adapter/gnoi/crossconnect", {
-            "host":  device_ip,
-            "port":  GNOI_PORT,
-            "state": state,
-        })
+    # gNMI server of the gateway, for southbound NETCONF and gNOI.
+    gateway_channel = grpc.insecure_channel(GNMI_GATEWAY)
+    try:
+        grpc.channel_ready_future(gateway_channel).result(timeout=10)
+    except grpc.FutureTimeoutError:
+        print(f"FATAL|gNMI gateway {GNMI_GATEWAY} not reachable")
+        sys.stdout.flush()
+        sys.exit(1)
+    gateway_stub = gnmi_grpc.gNMIStub(gateway_channel)
+    STATE_PATH = gnmi.Path(elem=[gnmi.PathElem(name="switching"),
+                                 gnmi.PathElem(name="state")])
 
     def _dispatch_gnmi_set(enum_value):
         path = "/switching/state"
@@ -184,12 +159,12 @@ def main():
     def do_set(value, sb_hint=""):
         is_disabled = str(value).strip().lower() == "disabled"
 
-        if sb_hint == "NETCONF":
-            _dispatch_netconf(state=(not is_disabled))
-            return
-
-        if sb_hint == "GNOI":
-            _dispatch_gnoi(state=(not is_disabled))
+        if sb_hint in ("NETCONF", "GNOI"):
+            gateway_stub.Set(gnmi.SetRequest(
+                prefix=gnmi.Path(target=device, origin=sb_hint.lower()),
+                update=[gnmi.Update(path=STATE_PATH, val=gnmi.TypedValue(
+                    string_val="disabled" if is_disabled else "enabled"))],
+            ), timeout=GATEWAY_TIMEOUT)
             return
 
         # gNMI (or empty hint): route through onos-config as before.
@@ -197,17 +172,11 @@ def main():
         _dispatch_gnmi_set(enum_value)
 
     def do_get(sb_hint=""):
-        if sb_hint == "NETCONF":
-            _gateway_post("/adapter/netconf/status", {
-                "host": device_ip, "port": NETCONF_PORT,
-                "user": "sdn", "password": "quantum",
-            })
-            return
-
-        if sb_hint == "GNOI":
-            _gateway_post("/adapter/gnoi/status", {
-                "host": device_ip, "port": GNOI_PORT,
-            })
+        if sb_hint in ("NETCONF", "GNOI"):
+            gateway_stub.Get(gnmi.GetRequest(
+                prefix=gnmi.Path(target=device, origin=sb_hint.lower()),
+                path=[STATE_PATH],
+            ), timeout=GATEWAY_TIMEOUT)
             return
 
         _dispatch_gnmi_get()
@@ -234,10 +203,6 @@ def main():
                 do_get(sb_hint)
             elapsed = int((time.perf_counter() - t0) * 1000)
             print(f"{elapsed}")
-        except urllib.error.URLError as e:
-            log(f"action {action} gateway error: {e}")
-            log(traceback.format_exc())
-            print("FAILED")
         except grpc.RpcError as e:
             log(f"action {action} gRPC error: {e.code().name}: {e.details()}")
             log(traceback.format_exc())
