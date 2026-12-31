@@ -15,8 +15,7 @@ with the clock of this terminal, so they do not depend on the synchronization:
     T_upd    from sending the request to reading the new pattern in the node
 
 The paths are measured in turns. The first turn opens the connections of the
-controller and is discarded. The addresses are read from ~/.quantum-sdn/config.env,
-and every trial is saved in /tmp/rate_pattern_benchmark.csv.
+controller and is discarded. The addresses are read from ~/.quantum-sdn/config.env.
 """
 import importlib.util
 import os
@@ -43,7 +42,7 @@ PATHS = [(nb, sb) for nb in ("restconf", "gnmi") for sb in ("gnoi", "netconf", "
 NAMES = {"restconf": "RESTCONF", "gnmi": "gNMI", "gnoi": "gNOI", "netconf": "NETCONF"}
 LEAD_NS = 1000000000    # start of the pattern after sending
 TIMEOUT_NS = 5000000000
-CSV_FILE = "/tmp/rate_pattern_benchmark.csv"
+# CSV_FILE = "/tmp/rate_pattern_benchmark.csv"
 
 
 def node_address():
@@ -99,25 +98,24 @@ def main():
     results = {p: [] for p in PATHS}
     errors = {p: [] for p in PATHS}
     clock = []
-    with open(CSV_FILE, "w") as f:
-        f.write("northbound,southbound,trial,answer_ms,t_upd_ms,error\n")
-        for i in range(trials + 1):
-            print("\r  Turn %d/%d%s" % (i, trials, " (discarded)" if i == 0 else " " * 12),
-                  end="", flush=True)
-            for nb, sb in PATHS:
-                answer, update, error, t = trial(nb, sb, slots, host, node, node_stub)
-                if i == 0:
-                    continue
-                if error:
-                    errors[nb, sb].append(error)
-                    f.write("%s,%s,%d,,,%s\n" % (nb, sb, i, error.replace(",", ";")))
-                    continue
-                results[nb, sb].append((answer, update))
-                f.write("%s,%s,%d,%.3f,%.3f,\n" % (nb, sb, i, answer, update))
-                if t.get("received_time_ns"):
-                    clock.append((t["received_time_ns"] - t["controller_received_time_ns"]
-                                  + t["replied_time_ns"] - t["controller_replied_time_ns"]) / 2e6)
-    print("\n")
+    # with open(CSV_FILE, "w") as f:
+    # f.write("northbound,southbound,trial,answer_ms,t_upd_ms,error\n")
+    for i in range(trials + 1):
+        print("\r  Turn %d/%d%s" % (i, trials, " (discarded)" if i == 0 else " " * 12),
+              end="", flush=True)
+        for nb, sb in PATHS:
+            answer, update, error, t = trial(nb, sb, slots, host, node, node_stub)
+            if i == 0:
+                continue
+            if error:
+                errors[nb, sb].append(error)
+                # f.write("%s,%s,%d,,,%s\n" % (nb, sb, i, error.replace(",", ";")))
+                continue
+            results[nb, sb].append((answer, update))
+            # f.write("%s,%s,%d,%.3f,%.3f,\n" % (nb, sb, i, answer, update))
+            if t.get("received_time_ns"):
+                clock.append((t["received_time_ns"] - t["controller_received_time_ns"]
+                              + t["replied_time_ns"] - t["controller_replied_time_ns"]) / 2e6)
 
     row = "%-20s | %-17s | %-17s | %8s | %8s | %6s"
     head = row % ("Path", "Answer (ms)", "T_upd (ms)", "Min", "Max", "Failed")
@@ -140,7 +138,7 @@ def main():
             print("[!] %s -> %s: %s" % (NAMES[p[0]], NAMES[p[1]], errors[p][-1]))
     if clock:
         print("\nClock of the node minus clock of the controller: %.1f ms" % statistics.median(clock))
-    print("Trials saved in %s" % CSV_FILE)
+    # print("Trials saved in %s" % CSV_FILE)
 
     client.send_restconf(host, node, "gnoi", [], 0)  # stop the pattern
     sys.exit(1 if any(errors.values()) else 0)
