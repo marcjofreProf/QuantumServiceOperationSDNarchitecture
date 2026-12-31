@@ -256,6 +256,14 @@ else
     preflight_failed=1
 fi
 
+# 4a. gNMI gateway, used by modes 3 and 4
+if nc -z -w 2 "$CONTROLLER_HOST" 9339 2>/dev/null; then
+    echo "    [OK] gNMI gateway ${CONTROLLER_HOST}:9339 reachable"
+else
+    echo "[!] ERROR: cannot reach gNMI gateway ${CONTROLLER_HOST}:9339"
+    preflight_failed=1
+fi
+
 # 4b. Southbound endpoints: mandatory for physical devices
 case "$TARGET_DEVICE" in
     devicesim-*|testdevice-*|sim-*|*-sim)
