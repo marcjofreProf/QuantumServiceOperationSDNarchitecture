@@ -14,8 +14,9 @@ with the clock of this terminal, so they do not depend on the synchronization:
     Answer   from sending the request to the answer of the controller
     T_upd    from sending the request to reading the new pattern in the node
 
-The paths are measured in turns. The first turn opens the connections of the
-controller and is discarded. The addresses are read from ~/.quantum-sdn/config.env.
+All the paths go through onos-config, and the answer arrives after the node has
+applied the pattern. The connections remain open, and the node is always read by
+gNMI. The paths are measured in turns, and the first turn is discarded. The addresses are read from ~/.quantum-sdn/config.env.
 """
 import importlib.util
 import os
@@ -56,25 +57,26 @@ def node_address():
     return os.environ.get("QUANTUM_NODE_IP", address) + ":50051"
 
 
-def trial(nb, sb, slots, host, node, node_stub):
-    """Returns (answer_ms, update_ms, error, times)."""
-    start = time.time_ns() + LEAD_NS
-    send = client.send_restconf if nb == "restconf" else client.send_gnmi
-    ok, message, times = send(host, node, sb, slots, start)
+def trial(controller, sb, slots, node, node_stub):
+    """Returns (answer_ms, update_ms, error, clock_ms)."""
+    sent = time.time_ns()
+    start = sent + LEAD_NS
+    ok, message, _ = controller.set_switch(node, sb, "enabled", slots, start)
     answered = time.time_ns()
     if not ok:
-        return None, None, message, times
-    sent = times["sent"]
+        return None, None, message, None
     request = gnmi_pb2.GetRequest(path=[gnmi_pb2.Path(elem=[
         gnmi_pb2.PathElem(name="switching"), gnmi_pb2.PathElem(name="rate-pattern")])])
     while time.time_ns() - sent < TIMEOUT_NS:
+        asked = time.time_ns()
         reply = node_stub.Get(request, timeout=5)
         now = time.time_ns()
         if reply.notification[0].update[0].val.string_val.endswith("@%d" % start):
             time.sleep(max(0, start + 200000000 - now) / 1e9)  # let the pattern start
-            return (answered - sent) / 1e6, (now - sent) / 1e6, None, times
+            return (answered - sent) / 1e6, (now - sent) / 1e6, None, \
+                (reply.notification[0].timestamp - (asked + now) / 2) / 1e6
         time.sleep(0.001)
-    return None, None, "the node did not receive the pattern", times
+    return None, None, "the node did not receive the pattern", None
 
 
 def main():
@@ -92,6 +94,10 @@ def main():
     except grpc.FutureTimeoutError:
         sys.exit("[!] ERROR: node %s not reachable" % address)
     node_stub = gnmi_pb2_grpc.gNMIStub(channel)
+    try:
+        controllers = {nb: client.NORTHBOUND[nb](host) for nb in client.NORTHBOUND}
+    except OSError as e:
+        sys.exit("[!] ERROR: controller not reachable: %s" % e)
 
     print("Controller %s, node %s (%s), %d trials per path" % (host, node, address, trials))
     print("Pattern %s" % text)
@@ -104,7 +110,7 @@ def main():
         print("\r  Turn %d/%d%s" % (i, trials, " (discarded)" if i == 0 else " " * 12),
               end="", flush=True)
         for nb, sb in PATHS:
-            answer, update, error, t = trial(nb, sb, slots, host, node, node_stub)
+            answer, update, error, offset = trial(controllers[nb], sb, slots, node, node_stub)
             if i == 0:
                 continue
             if error:
@@ -113,9 +119,7 @@ def main():
                 continue
             results[nb, sb].append((answer, update))
             # f.write("%s,%s,%d,%.3f,%.3f,\n" % (nb, sb, i, answer, update))
-            if t.get("received_time_ns"):
-                clock.append((t["received_time_ns"] - t["controller_received_time_ns"]
-                              + t["replied_time_ns"] - t["controller_replied_time_ns"]) / 2e6)
+            clock.append(offset)
     print("\n")
     row = "%-20s | %-17s | %-17s | %8s | %8s | %6s"
     head = row % ("Path", "Answer (ms)", "T_upd (ms)", "Min", "Max", "Failed")
@@ -137,10 +141,11 @@ def main():
         if errors[p]:
             print("[!] %s -> %s: %s" % (NAMES[p[0]], NAMES[p[1]], errors[p][-1]))
     if clock:
-        print("\nClock of the node minus clock of the controller: %.1f ms" % statistics.median(clock))
+        print("\nClock of the node minus clock of the terminal: %.1f ms" % statistics.median(clock))
     # print("Trials saved in %s" % CSV_FILE)
 
-    client.send_restconf(host, node, "gnoi", [], 0)  # stop the pattern
+    for sb in ("gnoi", "netconf", "gnmi"):  # stop the pattern in the three targets
+        controllers["gnmi"].set_switch(node, sb, "disabled")
     sys.exit(1 if any(errors.values()) else 0)
 
 

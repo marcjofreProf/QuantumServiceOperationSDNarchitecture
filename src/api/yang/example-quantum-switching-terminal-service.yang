@@ -27,7 +27,7 @@ module example-quantum-switching-terminal-service {
 
       leaf target-node-ip {
         type string;
-        description "IP address of the target quantum switch node (e.g., 10.0.0.254).";
+        description "IP address of the target quantum switch node (e.g., 172.21.128.254).";
       }
 
       leaf ingress-port {

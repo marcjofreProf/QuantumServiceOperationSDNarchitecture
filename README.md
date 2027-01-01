@@ -10,19 +10,13 @@ This project works in tandem with the central control plane repository: [Quantum
 
 ```text
 QuantumServiceOperationSDNarchitecture/
-├── charm/               # Canonical Juju charm definitions and hooks
-├── config/              # Deployment profiles and configuration templates
-├── docs/                # System documentation
-├── scripts/             # Day-1/Day-2 operational scripts (e.g., gnoi-switching-client.py)
-├── src/                 # Core source code for the terminal agent
-│   ├── api/             
-│   │   ├── yang/        # YANG models for RESTCONF
-│   │   ├── proto/       # Protobuf files for gRPC/gNMI
-│   │   ├── restconf/    # RESTCONF client & server implementations
-│   └── grpc/            # Generated gRPC code & client stubs
-│   ├── core/            # Quantum resource lifecycle and connection management
-│   └── hardware/        # Hardware abstraction layer (memories, transceivers)
-├── tests/               # Unit tests
+├── charm/               # Juju charm of the terminal
+├── scripts/             # Clients: rate patterns and direct gNOI access to the node
+├── src/api/             
+│   ├── yang/            # YANG model of the RESTCONF services
+│   ├── proto/           # Protobuf of the gNOI service
+│   └── grpc/            # Generated gRPC code
+├── tests/               # Benchmarks and Juju tests
 ├── bootstrap-oss-terminal.sh            # Setup script (venv, dependencies, schemas)
 ├── uninstall-bootstrap-oss-terminal.sh  # Cleanup script
 └── requirements.txt     # Python project dependencies
@@ -123,7 +117,9 @@ This terminal agent operates on a dual-protocol model to align with modern telec
    python3 ./scripts/terminal-gnoi-switching-client.py <NODE_IP> pattern-stop
    ```
 
-*Rate patterns through the controller:* the first argument is the northbound protocol (`restconf` or `gnmi`) and the second one the southbound protocol (`gnmi`, `gnoi` or `netconf`). The output shows the time spent in each part, which requires synchronized clocks. The pattern `none` stops it.
+These commands go straight to the node and are intended for hardware checks. In normal operation, the requests go through the controller.
+
+*Rate patterns through the controller:* the first argument is the northbound protocol (`restconf` or `gnmi`) and the second one the southbound protocol (`gnmi`, `gnoi` or `netconf`). The output shows the time of each step after sending, and the steps of the controller and the node require synchronized clocks. The pattern `none` stops it.
    ```bash
    python3 ./scripts/terminal-rate-pattern-client.py restconf gnoi 1:3990,2:2990,3:1990,4:990 1
    python3 ./scripts/terminal-rate-pattern-client.py gnmi netconf none
@@ -140,22 +136,25 @@ Utilized for intent-based provisioning by automatically translating orchestrator
 
 3. End-to-End Performance & Statistical Protocol Benchmarking
 
-To evaluate and compare performance across both Northbound (RESTCONF vs. direct gNMI) and Southbound (NETCONF vs. gNOI) protocol paths, a dedicated statistical benchmarking tool is provided.
+To evaluate and compare performance across both Northbound (RESTCONF and gNMI) and Southbound (gNMI, gNOI and NETCONF) protocol paths, a dedicated statistical benchmarking tool is provided.
 
-The benchmark measures real lifecycle latency across multiple execution rounds and seamlessly supports execution against either physical hardware nodes.
+The benchmark measures real lifecycle latency across multiple execution rounds.
 
 a. Run against Physical Node Hardware:
 ```bash
 SB_CONFIRM_MODE=strict TARGET_DEVICE="quantum-node-1" TARGET_NODE_IP="quantum-node-1" ./tests/test-sdn-protocol-switching-performance.sh 10
-SB_CONFIRM_MODE=strict TARGET_DEVICE="quantum-node-1" TARGET_NODE_IP="quantum-node-1" ONOS_GNMI_TARGET_MODE=direct ./tests/test-sdn-protocol-switching-performance.sh 10
 ```
 
-Ports of the controller used by each mode: RESTCONF (modes 1, 2 and 6) uses TCP 8181, gNMI to gNMI (mode 5) uses TCP 5150, and gNMI to NETCONF or gNOI (modes 3 and 4) uses TCP 9339.
+The six modes are measured in the same conditions:
+- All the requests go through `onos-config`. RESTCONF uses TCP port 8181 of the controller and gNMI uses TCP port 5150.
+- The connections are opened before the measurement and remain open.
+- The answer arrives after the node has applied the change, and the status is read in the node.
+- The confirmation (columns SB) reads the node by gNMI in all the modes, because the node has one state for the three protocols.
 
 Execution Particularities & Parameters:
 TARGET_DEVICE (Environment Variable): Specifies the ONOS topology target entity name. Set to quantum-node-1 for physical node testing.
 
-TARGET_NODE_IP (Environment Variable): Defines the network IP address of the target switching node (10.0.0.254 for physical hardware, or 127.0.0.1 / cluster IP for simulator).
+TARGET_NODE_IP (Environment Variable): Defines the network IP address of the target switching node (for example, 172.21.128.254).
 
 [ITERATIONS] (Positional Argument): Number of full lifecycle executions to perform per protocol path (e.g., 10). Higher iterations generate statistical metrics: Mean (μ), Standard Deviation (σ), Minimum, and Maximum latency.
 
@@ -170,15 +169,15 @@ python3 ./tests/test-rate-pattern-performance.py 10 1:4990,2:4990
 The first argument is the number of trials per path (default 10), and the second one the pattern, as `configuration:holding_us,...` (default `1:3990,2:2990,3:1990,4:990`). The paths are measured in turns, and the first turn is discarded because it opens the connections.
 
 Each trial sends the pattern with a start time one second later. The table shows the mean, the standard deviation, the minimum and the maximum of:
-- **Answer:** from sending the request to the answer of the controller.
+- **Answer:** from sending the request to the answer of the controller, which arrives after the node has applied the pattern.
 - **T_upd:** from sending the request to reading the new pattern in the node. This includes the time of the last reading.
 
-Both are measured with the clock of the terminal. The script also shows the difference between the clocks of the node and the controller. TCP port 9339 of the controller must be reachable.
+Both are measured with the clock of the terminal. The script also shows the difference between the clocks of the node and the terminal.
 
 ## Installation & Bootstrapping
 Clone the repository and run the bootstrap script to create your virtual environment, install dependencies, and compile the necessary gRPC and YANG schemas:
 ```bash
-git clone git clone https://github.com/marcjofreProf/QuantumServiceOperationSDNarchitecture.git
+git clone https://github.com/marcjofreProf/QuantumServiceOperationSDNarchitecture.git
 cd QuantumServiceOperationSDNarchitecture
 sudo chmod +x ./bootstrap-oss-terminal.sh
 ./bootstrap-oss-terminal.sh

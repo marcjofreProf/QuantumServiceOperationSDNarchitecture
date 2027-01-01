@@ -95,6 +95,7 @@ echo -e "\n[*] [3/4] Triggering delete-cross-connect action on ${UNIT_NAME}..."
 
 DISCONNECT_OUTPUT=$(juju run "$UNIT_NAME" delete-cross-connect \
   service-id="example-qservice-opt-01" \
+  target-node-ip="${QUANTUM_NODE_IP}" \
   --wait 5m 2>&1) || true
 
 echo "$DISCONNECT_OUTPUT"

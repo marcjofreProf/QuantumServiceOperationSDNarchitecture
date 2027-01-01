@@ -1,7 +1,11 @@
-import json
+#!/usr/bin/env python3
 import requests
 from ops.charm import CharmBase
 from ops.main import main
+
+MODULE = "example-quantum-switching-terminal-service:"
+TIMEOUT = 20  # The controller answers after the node has applied the change
+
 
 class QuantumTerminalCharm(CharmBase):
     def __init__(self, *args):
@@ -9,54 +13,33 @@ class QuantumTerminalCharm(CharmBase):
         self.framework.observe(self.on.create_cross_connect_action, self._on_create_cross_connect)
         self.framework.observe(self.on.delete_cross_connect_action, self._on_delete_cross_connect)
 
-    def _on_create_cross_connect(self, event):
-        service_id = event.params["service-id"]
-        node_ip = event.params["target-node-ip"]
-        admin_state = event.params["admin-state"]
-
-        controller_ip = self.config.get("controller-ip", "10.0.0.1")
-        restconf_url = f"http://{controller_ip}:8181/restconf/data/example-quantum-switching-terminal-service:quantum-services/cross-connect-service"
-
-        # JSON object keyed by the module name example-quantum-switching-terminal-service
-        yang_payload = {
-            "example-quantum-switching-terminal-service:cross-connect-service": [
-                {
-                    "service-id": service_id,
-                    "target-node-ip": node_ip,
-                    "ingress-port": event.params["ingress-port"],
-                    "egress-port": event.params["egress-port"],
-                    "admin-state": admin_state
-                }
-            ]
-        }
-
-        headers = {"Content-Type": "application/yang-data+json"}
-
+    def _request(self, event, method, service, success):
+        """Sends the service to the RESTCONF interface of the controller."""
+        url = (f"http://{self.config['controller-ip']}:8181/restconf/data/"
+               f"{MODULE}quantum-services/cross-connect-service")
+        headers = {"Content-Type": "application/yang-data+json",
+                   "X-Southbound-Target": event.params["southbound-protocol"]}
         try:
-            response = requests.post(restconf_url, json=yang_payload, headers=headers, timeout=5)
-            if response.status_code in [200, 201, 204]:
-                event.set_results({"status": "SUCCESS", "message": f"Service {service_id} provisioned on {node_ip}"})
-            else:
-                event.fail(f"RESTCONF HTTP {response.status_code}: {response.text}")
-        except Exception as e:
-            event.fail(f"Connection to controller failed: {str(e)}")
+            response = requests.request(method, url, headers=headers, timeout=TIMEOUT,
+                                        json={MODULE + "cross-connect-service": [service]})
+        except requests.RequestException as e:
+            event.fail(f"Connection to controller failed: {e}")
+            return
+        if response.ok:
+            event.set_results({"status": "SUCCESS", "message": success})
+        else:
+            event.fail(f"RESTCONF HTTP {response.status_code}: {response.text}")
+
+    def _on_create_cross_connect(self, event):
+        service = {key: event.params[key] for key in (
+            "service-id", "target-node-ip", "ingress-port", "egress-port", "admin-state")}
+        self._request(event, "POST", service,
+                      f"Service {service['service-id']} provisioned on {service['target-node-ip']}")
 
     def _on_delete_cross_connect(self, event):
-        service_id = event.params.get("service-id", "example-qservice-01")
+        service = {key: event.params[key] for key in ("service-id", "target-node-ip")}
+        self._request(event, "DELETE", service, f"Service {service['service-id']} deleted")
 
-        controller_ip = self.config.get("controller-ip", "10.0.0.1")
-        restconf_url = f"http://{controller_ip}:8181/restconf/data/example-quantum-switching-terminal-service:quantum-services/cross-connect-service"
-
-        headers = {"Content-Type": "application/yang-data+json"}
-
-        try:
-            response = requests.delete(restconf_url, headers=headers, timeout=5)
-            if response.status_code in [200, 202, 204]:
-                event.set_results({"status": "SUCCESS", "message": f"Service {service_id} deleted"})
-            else:
-                event.fail(f"RESTCONF HTTP {response.status_code}: {response.text}")
-        except Exception as e:
-            event.fail(f"Connection to controller failed: {str(e)}")
 
 if __name__ == "__main__":
     main(QuantumTerminalCharm)

@@ -91,62 +91,23 @@ case "$TARGET_DEVICE" in
         ;;
 esac
 
-# -----------------------------------------------------------------------------
-# gNMI target selection
-#
-#   ONOS_GNMI_TARGET_MODE=controller   (default)
-#       The daemon connects to onos-config:5150 over mTLS, and onos-config
-#       re-emits the request southbound to the target device. This measures
-#       the full µONOS control plane (validation + transaction + Raft +
-#       southbound push). Slower, but representative of the real deployment.
-#
-#   ONOS_GNMI_TARGET_MODE=direct
-#       The daemon connects straight to the target's own gNMI server
-#       (TARGET_DEVICE_GNMI_ADDR, default 10.0.0.254:50051) in plaintext.
-#       This measures only the device + the northbound protocol. Faster,
-#       and comparable to the RESTCONF gateway modes.
-#
-# Override the target's own gNMI endpoint with TARGET_DEVICE_GNMI_ADDR.
-# -----------------------------------------------------------------------------
-ONOS_GNMI_TARGET_MODE="${ONOS_GNMI_TARGET_MODE:-controller}"
-
 # CONTROLLER_HOST is set above from the config file (default 172.21.2.23).
 # The fallback below only fires if the file does not exist and the shell
 # did not export a value.
 CONTROLLER_HOST="${CONTROLLER_HOST:-172.21.2.23}"
 export CONTROLLER_HOST
 
-# The node's own gNMI endpoint, used only in direct mode. It is derived
-# from the node IP loaded above so a single config drives both the
-# topo entity name and the direct connection target.
-TARGET_DEVICE_GNMI_ADDR="${TARGET_DEVICE_GNMI_ADDR:-${QUANTUM_NODE_IP:-172.21.128.254}:50051}"
+# All the modes go through onos-config, by the RESTCONF gateway (TCP 8181) or
+# directly by gNMI (TCP 5150).
+ONOS_GNMI_TARGET="${CONTROLLER_HOST}:5150"
+
 # --- Southbound confirmation ---
 SB_CONFIRM_MODE="${SB_CONFIRM_MODE:-warn}"        # off | warn | strict
 SB_CONFIRM_TIMEOUT_MS="${SB_CONFIRM_TIMEOUT_MS:-5000}"
 SB_CONFIRM_POLL_MS="${SB_CONFIRM_POLL_MS:-10}"
 SB_GNMI_TARGET="${SB_GNMI_TARGET:-${TARGET_NODE_IP}:50051}"
-SB_GNOI_TARGET="${SB_GNOI_TARGET:-${TARGET_NODE_IP}:50051}"
-SB_NETCONF_HOST="${SB_NETCONF_HOST:-${TARGET_NODE_IP}}"
-SB_NETCONF_PORT="${SB_NETCONF_PORT:-8300}"
 
-case "$ONOS_GNMI_TARGET_MODE" in
-    controller)
-        ONOS_GNMI_TARGET="${CONTROLLER_HOST}:5150"
-        GNMI_TLS_MODE="mtls"     # daemon uses client1.crt/key + tls.cacrt
-        ;;
-    direct)
-        ONOS_GNMI_TARGET="${TARGET_DEVICE_GNMI_ADDR}"
-        GNMI_TLS_MODE="plain"    # daemon uses an insecure channel
-        ;;
-    *)
-        echo "[!] ERROR: ONOS_GNMI_TARGET_MODE must be 'controller' or 'direct' (got '$ONOS_GNMI_TARGET_MODE')"
-        exit 1
-        ;;
-esac
-
-# RESTCONF gateway address.
-# Default assumes a kubectl port-forward is active (kubectl port-forward -n micro-onos svc/restconf-gateway 8181:8181).
-# Alternative: use the LoadBalancer IP directly, e.g. http://172.28.32.106:8181/...
+# RESTCONF gateway address (pre-flight check)
 RESTCONF_GW_URL="${RESTCONF_GW_URL:-http://${CONTROLLER_HOST}:8181/restconf/data/example-quantum-switching-terminal-service:quantum-services/cross-connect-service}"
 
 RESULTS_FILE="/tmp/sdn_benchmark_raw.txt"
@@ -173,9 +134,8 @@ preflight_failed=0
 
 echo "=================================================================="
 echo "  Pre-flight checks"
-echo "  gNMI target mode: ${ONOS_GNMI_TARGET_MODE}"
-echo "  gNMI endpoint:    ${ONOS_GNMI_TARGET}"
-echo "  gNMI TLS mode:    ${GNMI_TLS_MODE}"
+echo "  gNMI endpoint:     ${ONOS_GNMI_TARGET}"
+echo "  RESTCONF endpoint: ${CONTROLLER_HOST}:8181"
 echo "=================================================================="
 
 # 1. Python interpreter
@@ -198,8 +158,8 @@ if [ "$preflight_failed" -eq 0 ]; then
     fi
 fi
 
-# 3. Client certs — only required when talking to onos-config (mTLS).
-if [ "$GNMI_TLS_MODE" = "mtls" ]; then
+# 3. Client certs of onos-config (mTLS)
+if [ "$preflight_failed" -eq 0 ]; then
     for c in /etc/onos/certs/client1.crt \
              /etc/onos/certs/client1.key \
              /etc/onos/certs/tls.cacrt; do
@@ -242,8 +202,6 @@ if [ "$GNMI_TLS_MODE" = "mtls" ]; then
             echo "    [OK] client1.crt verifies against tls.cacrt"
         fi
     fi
-else
-    echo "    [--] plaintext mode: skipping cert checks"
 fi
 
 # 4. Reachability of the chosen gNMI endpoint
@@ -256,21 +214,13 @@ else
     preflight_failed=1
 fi
 
-# 4a. gNMI gateway, used by modes 3 and 4
-if nc -z -w 2 "$CONTROLLER_HOST" 9339 2>/dev/null; then
-    echo "    [OK] gNMI gateway ${CONTROLLER_HOST}:9339 reachable"
-else
-    echo "[!] ERROR: cannot reach gNMI gateway ${CONTROLLER_HOST}:9339"
-    preflight_failed=1
-fi
-
 # 4b. Southbound endpoints: mandatory for physical devices
 case "$TARGET_DEVICE" in
     devicesim-*|testdevice-*|sim-*|*-sim)
         echo "    [--] Simulator target: skipping physical node checks"
         ;;
     *)
-        for ep in "$SB_GNMI_TARGET" "$SB_GNOI_TARGET" "${SB_NETCONF_HOST}:${SB_NETCONF_PORT}"; do
+        for ep in "$SB_GNMI_TARGET" "${TARGET_NODE_IP}:8300"; do
             if nc -z -w 2 "${ep%%:*}" "${ep##*:}" 2>/dev/null; then
                 echo "    [OK] SB endpoint ${ep} reachable"
             else
@@ -281,7 +231,7 @@ case "$TARGET_DEVICE" in
         ;;
 esac
 
-# 5. RESTCONF gateway (informational only)
+# 5. RESTCONF gateway
 # Probe the real data URL the benchmark uses, and treat any HTTP reply
 # (1xx–5xx) as "reachable". A 404/405 on /restconf/ root is normal and
 # does NOT mean the gateway is down.
@@ -303,13 +253,6 @@ fi
 echo "    All required pre-flight checks passed."
 echo
 
-# Build the payload fields. TARGET_DEVICE and TARGET_NODE_IP are already
-# resolved (config file → shell → default), so no hostname-to-IP mapping
-# is needed anymore. The gateway and onos-config both accept the topo
-# entity name in `target-node` and the plain IP in `target-node-ip`.
-PAYLOAD_NODE_IP="${TARGET_NODE_IP}"
-PAYLOAD_TARGET_DEVICE="${TARGET_DEVICE}"
-
 # Native, fork-free microsecond timestamp.
 # Bash ≥ 5.0 exposes $EPOCHREALTIME as "sec.usec" (always 6 fractional
 # digits). Removing the dot yields an integer in microseconds.
@@ -328,21 +271,6 @@ get_time_ms() { printf '%s' "$(( $(now_us) / 1000 ))"; }
 sleep_frac_ms() {
     sleep "$(printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))")" 2>/dev/null \
         || "$PYTHON_BIN" -c "import time; time.sleep($1 / 1000.0)"
-}
-
-# Same signature (a single command string), same FAILED semantics, same
-# error-log path. Only the clock changed: no per-call python3 spawn.
-time_exec() {
-    local cmd="$1"
-    local start_us end_us elapsed_ms
-    start_us=$(now_us)
-    if eval "$cmd" >/tmp/nb_cmd_last_error.log 2>&1; then
-        end_us=$(now_us)
-        elapsed_ms=$(( (end_us - start_us) / 1000 ))
-        echo "$elapsed_ms"
-    else
-        echo "FAILED"
-    fi
 }
 
 calc_stats() {
@@ -384,17 +312,14 @@ else:
 ' "$@"
 }
 
-# --- PERSISTENT gNMI DAEMON SETUP ---
+# --- PERSISTENT CLIENT SETUP ---
 
 PY_DAEMON_SCRIPT="./tests/gnmi_daemon.py"
 
 mkfifo "$FIFO_IN" "$FIFO_OUT"
 
-# Launch the daemon. It receives three arguments:
-#   $1 = target endpoint (host:port)
-#   $2 = target device name (for the gNMI Path.target field)
-#   $3 = TLS mode: "mtls" or "plain"
-$PYTHON_BIN "$PY_DAEMON_SCRIPT" "$ONOS_GNMI_TARGET" "$TARGET_DEVICE" "$GNMI_TLS_MODE" "$TARGET_NODE_IP" < "$FIFO_IN" > "$FIFO_OUT" &
+# The daemon keeps one connection to the RESTCONF gateway and one to onos-config.
+$PYTHON_BIN "$PY_DAEMON_SCRIPT" "$CONTROLLER_HOST" "$TARGET_DEVICE" < "$FIFO_IN" > "$FIFO_OUT" &
 DAEMON_PID=$!
 
 # Open file descriptors on the created FIFOs
@@ -440,13 +365,13 @@ if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
     exit 1
 fi
 
-exec_gnmi_op() {
-    local op_type="$1" val_arg="$2" sb_hint="${3:-}"
+exec_op() {
+    local op_type="$1" val_arg="$2" sb_proto="$3" nb_proto="$4"
     if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
         echo "FAILED"
         return
     fi
-    echo "${op_type}|${val_arg}|${sb_hint}" >&3
+    echo "${op_type}|${val_arg}|${sb_proto}|${nb_proto}" >&3
     local res
     read -r res <&4 || res="FAILED"
     if [[ "$res" == FATAL* ]]; then
@@ -460,31 +385,17 @@ exec_gnmi_op() {
 
 # --- SB probe lifecycle -------------------------------------------------
 
-SB_EXPECT_CONNECT=""
-SB_EXPECT_DISCONNECT=""
+# The node has one state for the three protocols, so the same probe (gNMI,
+# straight to the node) confirms all the modes.
+SB_EXPECT_CONNECT="enabled"
+SB_EXPECT_DISCONNECT="disabled"
 
 start_sb_probe() {
-    local sb_proto="$1"
     SB_DAEMON_PID=""
-    SB_EXPECT_CONNECT=""
-    SB_EXPECT_DISCONNECT=""
 
     if [ "$SB_CONFIRM_MODE" = "off" ]; then return 0; fi
 
-    local script args=()
-    case "$sb_proto" in
-        NETCONF) script="./tests/sb_probe_netconf.py"
-                 args=("$SB_NETCONF_HOST" "$SB_NETCONF_PORT")
-                 SB_EXPECT_CONNECT="true"; SB_EXPECT_DISCONNECT="false" ;;
-        gNOI)    script="./tests/sb_probe_gnoi.py"
-                 args=("$SB_GNOI_TARGET")
-                 SB_EXPECT_CONNECT="true"; SB_EXPECT_DISCONNECT="false" ;;
-        gNMI)    script="./tests/sb_probe.py"
-                 args=("$SB_GNMI_TARGET")
-                 SB_EXPECT_CONNECT="enabled"; SB_EXPECT_DISCONNECT="disabled" ;;
-        *)       echo "[!] unknown sb_proto '$sb_proto'" >&2
-                 SB_CONFIRM_MODE="off"; return 0 ;;
-    esac
+    local script="./tests/sb_probe.py"
 
     if [ ! -f "$script" ]; then
         echo "[!] $script not found; disabling SB confirmation" >&2
@@ -494,7 +405,7 @@ start_sb_probe() {
     mkfifo "$FIFO_SB_IN" "$FIFO_SB_OUT"
     local sb_err="/tmp/sb_probe_err.$$"
     : > "$sb_err"
-    "$PYTHON_BIN" "$script" "${args[@]}" \
+    "$PYTHON_BIN" "$script" "$SB_GNMI_TARGET" \
         < "$FIFO_SB_IN" > "$FIFO_SB_OUT" 2> "$sb_err" &
     SB_DAEMON_PID=$!
     exec 5> "$FIFO_SB_IN"
@@ -508,15 +419,7 @@ start_sb_probe() {
         exec 6<&- 2>/dev/null || true
         rm -f "$FIFO_SB_IN" "$FIFO_SB_OUT" "$sb_err"
         SB_DAEMON_PID=""
-        if [ "$SB_CONFIRM_MODE" = "strict" ]; then
-            case "$t_sb_conn" in TIMEOUT|ERR*|DEAD) fail_total=1 ;; esac
-            case "$t_sb_disc" in TIMEOUT|ERR*|DEAD) fail_total=1 ;; esac
-        fi
-        if [ "$fail_total" -ne 0 ]; then
-            echo >&2
-            echo "[!] ERROR: Mode ${mode_id}, trial ${i} failed (Conn: ${t_conn} | Stat: ${t_stat} | Disc: ${t_disc} | SB-C: ${t_sb_conn} | SB-D: ${t_sb_disc}). Aborting." >&2
-            exit 1
-        fi
+        if [ "$SB_CONFIRM_MODE" = "strict" ]; then exit 1; fi
         SB_CONFIRM_MODE="off"
     fi
 }
@@ -571,30 +474,15 @@ check_step() {
 # --- PROTOCOL HELPERS ---
 
 exec_connect() {
-    local mode_id="$1" nb_proto="$2" sb_proto="$3" service_id="$4"
-    local service_desc="qservice-m${mode_id}-${sb_proto}-${service_id}"
+    exec_op "SET" "enabled" "$2" "$1"
+}
 
-    if [ "$nb_proto" == "RESTCONF" ]; then
-        time_exec "curl -sf -X POST '${RESTCONF_GW_URL}' \
-            -H 'Content-Type: application/json' \
-            -H 'X-Southbound-Target: ${sb_proto}' \
-            -d '{\"service-id\":\"${service_id}\",\"target-node\":\"${PAYLOAD_TARGET_DEVICE}\",\"target-node-ip\":\"${PAYLOAD_NODE_IP}\",\"ingress-port\":1,\"egress-port\":2,\"admin-state\":\"ENABLED\",\"name\":\"eth1\",\"description\":\"${service_desc}\"}'"
-    else
-        exec_gnmi_op "SET" "$service_desc" "$sb_proto"
-    fi
+exec_status() {
+    exec_op "GET" "" "$2" "$1"
 }
 
 exec_disconnect() {
-    local mode_id="$1" nb_proto="$2" sb_proto="$3" service_id="$4"
-
-    if [ "$nb_proto" == "RESTCONF" ]; then
-        time_exec "curl -s -f -X DELETE '${RESTCONF_GW_URL}?sb=${sb_proto}' \
-            -H 'Content-Type: application/json' \
-            -H 'X-Southbound-Target: ${sb_proto}' \
-            -d '{\"service-id\":\"${service_id}\",\"target-node\":\"${PAYLOAD_TARGET_DEVICE}\"}'"
-    else
-        exec_gnmi_op "SET" "disabled" "$sb_proto"
-    fi
+    exec_op "SET" "disabled" "$2" "$1"
 }
 
 run_lifecycle_benchmark() {
@@ -604,26 +492,18 @@ run_lifecycle_benchmark() {
     echo "  Target: ${TARGET_DEVICE} (${TARGET_NODE_IP}) | ${ITERATIONS} Full Trials"
     echo "=================================================================="
 
-    start_sb_probe "$sb_proto"
+    start_sb_probe
 
     # 1. Unmeasured Pre-Warmup Run
     echo -n "[*] Pre-Warmup Lifecycle Run... "
-    wp_conn=$(exec_connect "$mode_id" "$nb_proto" "$sb_proto" "warmup")
+    wp_conn=$(exec_connect "$nb_proto" "$sb_proto")
     check_step "Warmup Connect" "$wp_conn"
     sleep 1 # added sleep to not carry over the measured times in the following process
     
-    if [ "$nb_proto" == "RESTCONF" ]; then
-        wp_stat=$(time_exec "curl -s -f -D /tmp/nb_hdrs_wp \
-            -X GET '${RESTCONF_GW_URL}?sb=${sb_proto}&refresh=true'")
-        if grep -qi '^X-Cache-Status: stale' /tmp/nb_hdrs_wp 2>/dev/null; then
-            wp_stat="n/a"
-        fi
-    else
-        wp_stat=$(exec_gnmi_op "GET" "" "$sb_proto")
-    fi
+    wp_stat=$(exec_status "$nb_proto" "$sb_proto")
     check_step "Warmup Status" "$wp_stat"
 
-    wp_disc=$(exec_disconnect "$mode_id" "$nb_proto" "$sb_proto" "warmup")
+    wp_disc=$(exec_disconnect "$nb_proto" "$sb_proto")
     check_step "Warmup Disconnect" "$wp_disc"
     echo "Done (Conn: ${wp_conn}ms | Stat: ${wp_stat}ms | Disc: ${wp_disc}ms)"
     sleep 2 # added sleep to not carry over the measured times in the following process
@@ -633,35 +513,19 @@ run_lifecycle_benchmark() {
     local sb_conn_list="" sb_disc_list="" e2e_list=""
 
     for ((i=1; i<=ITERATIONS; i++)); do
-        local service_id="qservice-m${mode_id}-i${i}"
-
-        t_conn=$(exec_connect "$mode_id" "$nb_proto" "$sb_proto" "$service_id")
+        t_conn=$(exec_connect "$nb_proto" "$sb_proto")
         
         t_sb_conn=$(wait_sb_state "$SB_EXPECT_CONNECT")
 
         sleep 1 # added sleep to not carry over the measured times in the following process
         
-        if [ "$nb_proto" == "RESTCONF" ]; then
-            t_stat=$(time_exec "curl -s -f -D /tmp/nb_hdrs \
-                -X GET '${RESTCONF_GW_URL}?sb=${sb_proto}&refresh=true'")
-            if grep -qi '^X-Cache-Status: stale' /tmp/nb_hdrs 2>/dev/null; then
-                t_stat="n/a"
-            fi
-        else
-            t_stat=$(exec_gnmi_op "GET" "" "$sb_proto")
-        fi
+        t_stat=$(exec_status "$nb_proto" "$sb_proto")
 
         sleep 1 # added sleep to not carry over the measured times in the following process
 
-        t_disc=$(exec_disconnect "$mode_id" "$nb_proto" "$sb_proto" "$service_id")
+        t_disc=$(exec_disconnect "$nb_proto" "$sb_proto")
 
-        if [[ "$t_sb_conn" =~ ^[0-9]+$ ]]; then
-            t_sb_disc=$(wait_sb_state "$SB_EXPECT_DISCONNECT")
-        else
-            # Connect never observed; still attempt to observe the
-            # disconnect so we don't silently copy the TIMEOUT forward.
-            t_sb_disc=$(wait_sb_state "$SB_EXPECT_DISCONNECT")
-        fi        
+        t_sb_disc=$(wait_sb_state "$SB_EXPECT_DISCONNECT")
 
         sleep 3 # added sleep to not carry over the measured times in the following process
         
@@ -670,8 +534,8 @@ run_lifecycle_benchmark() {
         [ "$t_stat" = "FAILED" ] && fail_total=1
         [ "$t_disc" = "FAILED" ] && fail_total=1
         if [ "$SB_CONFIRM_MODE" = "strict" ]; then
-            case "$t_sb_conn" in TIMEOUT|ERROR*|eof) fail_total=1 ;; esac
-            case "$t_sb_disc" in TIMEOUT|ERROR*|eof) fail_total=1 ;; esac
+            case "$t_sb_conn" in TIMEOUT|ERR*|DEAD) fail_total=1 ;; esac
+            case "$t_sb_disc" in TIMEOUT|ERR*|DEAD) fail_total=1 ;; esac
         fi
 
         # When the gateway couldn't do a live read (adapter endpoint
@@ -806,9 +670,9 @@ run_lifecycle_benchmark "6" "RESTCONF -> gNMI"    "RESTCONF" "gNMI"
 # Column layout:
 #   Mode       benchmark mode id
 #   Path       northbound -> southbound protocol pair
-#   NB Conn    NorthBound CONNECT     (curl POST / gNMI SET, measured at this host)
-#   NB Stat    NorthBound STATUS read (curl GET  / gNMI GET, measured at this host)
-#   NB Disc    NorthBound DISCONNECT  (curl DELETE / gNMI SET, measured at this host)
+#   NB Conn    NorthBound CONNECT     (RESTCONF POST / gNMI Set, measured at this host)
+#   NB Stat    NorthBound STATUS read (RESTCONF GET / gNMI Get, measured at this host)
+#   NB Disc    NorthBound DISCONNECT  (RESTCONF POST / gNMI Set, measured at this host)
 #   SB Conn    SouthBound confirmation of CONNECT   (device-side probe)
 #   SB Disc    SouthBound confirmation of DISCONNECT (device-side probe)
 #   NB Total   NB Conn + NB Stat + NB Disc  (northbound work only)
@@ -828,7 +692,7 @@ fi
 echo "=========================================================================================================="
 _trial_word="Trials"; [ "$ITERATIONS" -eq 1 ] && _trial_word="Trial"
 echo "                   SDN PROTOCOL BENCHMARK SUMMARY (${ITERATIONS} Full Lifecycle ${_trial_word})                  "
-echo "                     gNMI target mode: ${ONOS_GNMI_TARGET_MODE} (${ONOS_GNMI_TARGET})"
+echo "                     Controller: ${CONTROLLER_HOST} (all the modes go through onos-config)"
 echo "                     Target: ${TARGET_DEVICE} (${TARGET_NODE_IP}) -- ${TARGET_KIND}"
 echo "=========================================================================================================="
 if [ "$SB_CONFIRM_MODE" = "off" ]; then
@@ -908,9 +772,9 @@ fi
 echo "=========================================================================================================="
 echo
 echo "Column legend:"
-echo "  NB Conn    Northbound CONNECT      (curl POST / gNMI SET  -- measured at this host)"
-echo "  NB Stat    Northbound STATUS read  (curl GET  / gNMI GET  -- measured at this host)"
-echo "  NB Disc    Northbound DISCONNECT   (curl DELETE / gNMI SET -- measured at this host)"
+echo "  NB Conn    Northbound CONNECT      (RESTCONF POST / gNMI Set -- measured at this host)"
+echo "  NB Stat    Northbound STATUS read  (RESTCONF GET / gNMI Get -- measured at this host)"
+echo "  NB Disc    Northbound DISCONNECT   (RESTCONF POST / gNMI Set -- measured at this host)"
 echo "  SB Conn    Southbound confirmation: time until the device reports 'connected'"
 echo "  SB Disc    Southbound confirmation: time until the device reports 'disconnected'"
 echo "  NB Total   Sum of the three northbound operations (no southbound leg)"
